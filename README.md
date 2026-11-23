@@ -1,16 +1,18 @@
 # Laravel Kaspi Pay
 
-Composer-пакет для динамических Kaspi QR, удалённых счетов, отмены неоплаченных счетов и полных возвратов. Laravel обращается к Kaspi Pay напрямую. Каждая установка хранит своё подключение и журнал операций в БД приложения.
+Composer-пакет для приёма платежей через Kaspi Pay в Laravel. Создаёт динамические QR-коды и удалённые счета, отменяет неоплаченные счета, выполняет полные возвраты и автоматически сверяет статусы платежей.
 
-Требования — PHP 8.1+ с OpenSSL и Laravel 10 от версии 10.48. Банковский протокол перенесён из [Kaspi POS Automation](https://github.com/foRsxs/kaspi-pos-automation/tree/901f48da6424a54600da4efd1566bb1181b6deb6).
+Приложение обращается к Kaspi Pay напрямую и хранит зашифрованную банковскую сессию и журнал операций в своей БД. Для связи платежа с заказом или счётом приложение передаёт собственный идентификатор попытки.
+
+Требования — PHP 8.1 или новее, OpenSSL и Laravel 10 начиная с версии 10.48.
 
 ## Установка
 
-Выполните команды в каталоге Laravel-проекта с доступом к приватному репозиторию.
+Добавьте репозиторий пакета и выполните установку из каталога Laravel-приложения.
 
 ```sh
-composer config repositories.kaspi-pay vcs git@github.com:foRsxs/laravel-kaspi-pay.git
-composer require forsxs/laravel-kaspi-pay:^0.1
+composer config repositories.kaspi-pay vcs https://github.com/foRsxs/laravel-kaspi-pay.git
+composer require 'forsxs/laravel-kaspi-pay:^0.1'
 php artisan migrate
 php artisan kaspi-pay:connect
 php artisan kaspi-pay:check
@@ -34,7 +36,7 @@ php artisan kaspi-pay:check
 
 ## Подключение платежей
 
-Внедрите `Forsxs\KaspiPay\Payments\Payments` в сервис приложения. В Biosign идентификатор попытки можно связать с первичным ключом `AcquiringPayment`, а в Megavision — с идентификатором попытки оплаты заказа.
+Внедрите `Forsxs\KaspiPay\Payments\Payments` в сервис приложения. Используйте стабильный идентификатор попытки оплаты как `reference`, чтобы связать операцию Kaspi Pay с записью вашего приложения.
 
 ```php
 $qr = $payments->createQr($qrReference, '1500.50');
@@ -71,7 +73,7 @@ php artisan kaspi-pay:reconcile 'BILLING_ATTEMPT_REFERENCE' --operation-id=12345
 
 Результат возврата с `refund_status=review` сверяйте в Kaspi Pay. Статус исходного платежа подтверждает оплату, результат возврата хранится отдельно.
 
-При переходе с Kaspi POS Automation храните источник уже созданных попыток. Сверку и возвраты этих операций выполняйте через их исходное подключение до переноса истории.
+При смене платёжного шлюза сохраняйте источник каждой операции. Сверяйте и возвращайте ранее созданные платежи через их исходный шлюз до переноса истории.
 
 ## Локальная проверка
 
@@ -81,3 +83,7 @@ composer test
 ```
 
 Тесты используют SQLite в памяти, подменяют HTTP Kaspi и проверяют подписи на тестовых векторах Node.js.
+
+## Лицензия
+
+Пакет распространяется по лицензии MIT. Банковский протокол адаптирован из Kaspi POS Automation. [Лицензия](LICENSE) · [Исходный проект](https://github.com/tapter-dev/kaspi-pos-automation)

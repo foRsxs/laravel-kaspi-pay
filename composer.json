@@ -1,6 +1,6 @@
 {
     "name": "forsxs/laravel-kaspi-pay",
-    "description": "Kaspi Pay QR, invoices and reconciliation for Laravel applications.",
+    "description": "Kaspi Pay for Laravel with dynamic QR payments, remote invoices, full refunds, and automatic payment reconciliation.",
     "type": "library",
     "license": "MIT",
     "require": {
