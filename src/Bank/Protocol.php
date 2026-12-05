@@ -125,6 +125,11 @@ class Protocol
         return (string) $value;
     }
 
+    public static function validSmsCode(string $code): bool
+    {
+        return preg_match('/\A[0-9]{4,8}\z/', $code) === 1;
+    }
+
     public static function signedHeaders(string $url, array $identity, array $session, ?string $body): array
     {
         $secret = base64_decode($session['vtokenSecret'] ?? '', true);

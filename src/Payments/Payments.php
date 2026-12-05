@@ -8,8 +8,10 @@ use Forsxs\KaspiPay\Bank\KaspiException;
 use Forsxs\KaspiPay\Bank\KaspiGateway;
 use Forsxs\KaspiPay\Bank\Protocol;
 use Forsxs\KaspiPay\Events\PaymentStatusChanged;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -19,6 +21,8 @@ use Throwable;
 
 class Payments
 {
+    public const HISTORY_STATUSES = ['all', 'pending', 'review', 'paid', 'failed', 'expired', 'cancelled'];
+
     private const TERMINAL = ['paid', 'failed', 'expired', 'cancelled'];
 
     private const QR_FAILURES = [
@@ -49,6 +53,41 @@ class Payments
         $operation = Operation::where('reference', $reference)->first();
 
         return $operation?->reference === $reference ? $operation : null;
+    }
+
+    /** Local journal only; payment credentials and customer details are never selected. */
+    public function history(?string $search = null, ?string $status = null, int $perPage = 25, ?int $page = null): LengthAwarePaginator
+    {
+        if ($status !== null && !in_array($status, self::HISTORY_STATUSES, true)) {
+            throw new InvalidArgumentException('Unsupported payment history status.');
+        }
+
+        $query = Operation::query()->select([
+            'id', 'reference', 'type', 'amount', 'currency', 'operation_id', 'status',
+            'bank_status', 'refund_status', 'cancel_status', 'receipt_url', 'created_at', 'updated_at', 'write_action',
+        ])->withSum(['refunds as refunded_minor' => fn ($query) => $query->where('status', 'refunded')], 'amount_minor')
+            ->withExists(['refunds as refund_pending' => fn ($query) => $query->where('status', 'review')]);
+        if ($status !== null && $status !== 'all') {
+            $query->where('status', $status);
+        }
+        if ($search !== null && $search !== '') {
+            $prefix = strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $query->where(function ($query) use ($prefix): void {
+                $query->whereRaw("reference LIKE ? ESCAPE '!'", [$prefix])
+                    ->orWhereRaw("operation_id LIKE ? ESCAPE '!'", [$prefix]);
+            });
+        }
+
+        $perPage = max(1, min(100, $perPage));
+        $page = max(1, min($page ?? Paginator::resolveCurrentPage(), intdiv(PHP_INT_MAX, $perPage)));
+
+        return $query->orderByDesc('created_at')->orderByDesc('id')
+            ->paginate($perPage, ['*'], 'page', $page)
+            ->through(function (Operation $operation): Operation {
+                $operation->receipt_url = $this->url($operation->receipt_url, receipt: true);
+
+                return $operation->makeHidden(['write_action', 'refunded_minor', 'refund_pending']);
+            });
     }
 
     private function create(string $reference, string $amount, string $type, ?string $phone = null, string $comment = ''): Operation
@@ -226,30 +265,98 @@ class Payments
         }
     }
 
-    public function refund(string $reference): Operation
+    public function refund(string $reference, string|int $amount, string $refundReference): Refund
     {
-        $operation = $this->required($reference);
-        if ($operation->refund_status !== null) {
-            return $operation;
+        try {
+            $amount = Amount::normalize($amount);
+        } catch (InvalidArgumentException) {
+            throw new RefundException(RefundException::INVALID_AMOUNT);
         }
-        if ($operation->status !== 'paid' || !$operation->operation_id || $operation->write_action !== null) {
-            throw new LogicException('Only a confirmed paid operation can be refunded.');
+        $amountMinor = Amount::toMinor($amount);
+        if (strlen($refundReference) > 191 || !preg_match('/\A[^\x00-\x1F\x7F]+\z/u', $refundReference)) {
+            throw new RefundException(RefundException::REFERENCE_CONFLICT);
+        }
+        $operation = $this->required($reference);
+        if ($existing = $this->existingRefund($operation->id, $refundReference, $amount)) {
+            return $existing;
         }
         $this->assertDurableWrite();
-        if (!$this->claimWrite($operation, 'refund', 'refund_status')) {
-            return $this->required($reference);
+        try {
+            [$refund, $send, $bankOperationId] = DB::transaction(function () use ($operation, $amount, $amountMinor, $refundReference): array {
+                $operation = Operation::whereKey($operation->id)->lockForUpdate()->firstOrFail();
+                if ($existing = $this->existingRefund($operation->id, $refundReference, $amount)) {
+                    return [$existing, false, null];
+                }
+                if (!$operation->canRefund()) {
+                    throw new RefundException(RefundException::UNAVAILABLE);
+                }
+                if ($amountMinor > Amount::toMinor($operation->remainingRefundAmount())) {
+                    throw new RefundException(RefundException::EXCEEDS_REMAINING);
+                }
+                $claimed = Operation::whereKey($operation->id)->where('version', $operation->version)->whereNull('write_action')
+                    ->update(['refund_status' => 'review', 'write_action' => 'refund',
+                        'version' => DB::raw('version + 1'), 'updated_at' => now()]);
+                if ($claimed !== 1) {
+                    throw new RefundException(RefundException::UNAVAILABLE);
+                }
+                $refund = Refund::create(['operation_id' => $operation->id, 'reference' => $refundReference,
+                    'amount_minor' => $amountMinor, 'status' => 'review']);
+
+                return [$refund, true, $operation->operation_id];
+            }, 3);
+        } catch (UniqueConstraintViolationException) {
+            // A database collation can also consider distinct reference bytes equal.
+            return $this->existingRefund($operation->id, $refundReference, $amount)
+                ?? throw new RefundException(RefundException::REFERENCE_CONFLICT);
+        }
+        if (!$send) {
+            return $refund;
         }
         try {
-            $result = $this->gateway->refund($operation->operation_id, $operation->amount);
+            $result = $this->gateway->refund($bankOperationId, $refund->amount);
             $outcome = $this->bankOutcome($result);
-            return $this->change($operation->id, [
-                'refund_status' => match ($outcome) { 'success' => 'refunded', 'refused' => 'failed', default => 'review' },
-                'write_action' => $outcome === 'unknown' ? 'refund' : null,
-                'last_error' => $outcome === 'success' ? null : KaspiException::INVALID_RESPONSE,
-            ], 'refund');
+
+            return $this->finishRefund($refund, match ($outcome) {
+                'success' => 'refunded', 'refused' => 'failed', default => 'review',
+            }, $outcome === 'success' ? null : KaspiException::INVALID_RESPONSE);
         } catch (KaspiException $exception) {
-            return $this->writeFailure($operation, $exception, 'refund');
+            return $this->finishRefund($refund,
+                $exception->reason === KaspiException::NOT_CONNECTED ? 'failed' : 'review', $exception->reason);
         }
+    }
+
+    private function existingRefund(int $operationId, string $reference, string $amount): ?Refund
+    {
+        $refund = Refund::where('operation_id', $operationId)->where('reference', $reference)->first();
+        if ($refund !== null && ($refund->reference !== $reference || $refund->amount !== $amount)) {
+            throw new RefundException(RefundException::REFERENCE_CONFLICT);
+        }
+
+        return $refund;
+    }
+
+    private function finishRefund(Refund $refund, string $status, ?string $error): Refund
+    {
+        return DB::transaction(function () use ($refund, $status, $error): Refund {
+            $operation = Operation::whereKey($refund->operation_id)->lockForUpdate()->firstOrFail();
+            $refund = Refund::whereKey($refund->id)->lockForUpdate()->firstOrFail();
+            if ($refund->status !== 'review' || $operation->write_action !== 'refund') {
+                return $refund;
+            }
+            $refund->fill(['status' => $status, 'last_error' => $error])->save();
+            $refunded = Amount::toMinor($operation->refundedAmount());
+            $pending = $operation->refunds()->where('status', 'review')->exists();
+            $aggregate = match (true) {
+                $pending => 'review',
+                $refunded >= Amount::toMinor($operation->amount) => 'refunded',
+                $refunded > 0 => 'partial',
+                default => 'failed',
+            };
+            $this->change($operation->id, ['refund_status' => $aggregate,
+                'write_action' => $pending ? 'refund' : null, 'last_error' => $error], 'refund', $refund);
+
+            return $refund;
+        }, 3);
     }
 
     private function claimWrite(Operation $operation, string $action, string $field): bool
@@ -284,9 +391,9 @@ class Payments
         ]);
     }
 
-    private function change(int $id, array $changes, ?string $expectedAction = null): Operation
+    private function change(int $id, array $changes, ?string $expectedAction = null, ?Refund $refund = null): Operation
     {
-        return DB::transaction(function () use ($id, $changes, $expectedAction): Operation {
+        return DB::transaction(function () use ($id, $changes, $expectedAction, $refund): Operation {
             $operation = Operation::whereKey($id)->lockForUpdate()->firstOrFail();
             if ($expectedAction !== null && $operation->write_action !== $expectedAction) {
                 return $operation;
@@ -309,10 +416,13 @@ class Payments
             ++$operation->version;
             $operation->save();
             $after = [$operation->status, $operation->refund_status, $operation->cancel_status];
-            if ($before !== $after && ($operation->status !== 'review' || $operation->refund_status === 'refunded')) {
+            if (($before !== $after || $refund !== null) && ($operation->status !== 'review' || $operation->refund_status === 'refunded')) {
                 $id = (string) Str::uuid();
                 $payload = ['reference' => $operation->reference, 'previousStatus' => $previous, 'status' => $operation->status,
                     'refundStatus' => $operation->refund_status, 'cancelStatus' => $operation->cancel_status, 'version' => $operation->version];
+                if ($refund !== null) {
+                    $payload['refund'] = ['id' => $refund->id, 'reference' => $refund->reference, 'amount' => $refund->amount, 'status' => $refund->status];
+                }
                 DB::table('kaspi_pay_events')->insert(['id' => $id, 'operation_id' => $operation->id,
                     'version' => $operation->version, 'payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'available_at' => now()]);
                 DB::afterCommit(fn () => $this->deliverEvents());

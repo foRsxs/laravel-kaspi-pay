@@ -9,6 +9,8 @@ use Forsxs\KaspiPay\Bank\KaspiGateway;
 use Forsxs\KaspiPay\Events\PaymentStatusChanged;
 use Forsxs\KaspiPay\Payments\Amount;
 use Forsxs\KaspiPay\Payments\Operation;
+use Forsxs\KaspiPay\Payments\Refund;
+use Forsxs\KaspiPay\Payments\RefundException;
 use Forsxs\KaspiPay\Payments\Payments;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -113,8 +115,8 @@ class PaymentLifecycleTest extends TestCase
         $gateway = Mockery::mock(KaspiGateway::class);
         $gateway->shouldReceive('refund')->once()->with('123', '100.00')->andThrow(new KaspiException(KaspiException::UNAVAILABLE));
         $payments = new Payments($gateway);
-        $this->assertSame('review', $payments->refund($operation->reference)->refund_status);
-        $this->assertSame('paid', $payments->refund($operation->reference)->status);
+        $this->assertSame('review', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
+        $this->assertSame('paid', $operation->fresh()->status);
     }
 
     public function test_cancel_requires_bank_confirmation_and_phone_is_hidden(): void
@@ -142,7 +144,7 @@ class PaymentLifecycleTest extends TestCase
         $this->assertSame('paid', $paid->status);
         $this->assertSame('failed', $paid->cancel_status);
         $this->assertNull($paid->write_action);
-        $this->assertSame('refunded', $payments->refund($operation->reference)->refund_status);
+        $this->assertSame('refunded', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
     }
 
     public function test_untrusted_urls_are_discarded(): void
@@ -218,8 +220,8 @@ class PaymentLifecycleTest extends TestCase
         $gateway = Mockery::mock(KaspiGateway::class);
         $gateway->shouldReceive('refund')->once()->andReturn(['StatusCode' => 0]);
         $payments = new Payments($gateway);
-        $this->assertSame('refunded', $payments->refund($operation->reference)->refund_status);
-        $this->assertSame('refunded', $payments->refund($operation->reference)->refund_status);
+        $this->assertSame('refunded', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
+        $this->assertSame('refunded', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
     }
 
     public function test_refund_business_refusal_is_failed_and_never_repeated(): void
@@ -228,8 +230,8 @@ class PaymentLifecycleTest extends TestCase
         $gateway = Mockery::mock(KaspiGateway::class);
         $gateway->shouldReceive('refund')->once()->andReturn(['StatusCode' => 123, 'Message' => 'Rejected']);
         $payments = new Payments($gateway);
-        $this->assertSame('failed', $payments->refund($operation->reference)->refund_status);
-        $this->assertSame('paid', $payments->refund($operation->reference)->status);
+        $this->assertSame('failed', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
+        $this->assertSame('paid', $operation->fresh()->status);
     }
 
     public function test_refund_without_bank_success_code_requires_review(): void
@@ -238,8 +240,8 @@ class PaymentLifecycleTest extends TestCase
         $gateway = Mockery::mock(KaspiGateway::class);
         $gateway->shouldReceive('refund')->once()->andReturn(['Data' => []]);
         $payments = new Payments($gateway);
-        $this->assertSame('review', $payments->refund($operation->reference)->refund_status);
-        $this->assertSame('refund', $payments->refund($operation->reference)->write_action);
+        $this->assertSame('review', $payments->refund($operation->reference, '100.00', 'refund-request')->status);
+        $this->assertSame('refund', $operation->fresh()->write_action);
     }
 
     public function test_interrupted_creation_can_be_explicitly_bound_after_amount_check(): void
@@ -279,12 +281,59 @@ class PaymentLifecycleTest extends TestCase
     {
         $refund = $this->operation(['reference' => 'refund-crash', 'status' => 'paid', 'write_action' => 'refund', 'refund_status' => 'review']);
         $cancel = $this->operation(['reference' => 'cancel-crash', 'operation_id' => '456', 'type' => 'invoice', 'write_action' => 'cancel', 'cancel_status' => 'review']);
+        Refund::create(['operation_id' => $refund->id, 'reference' => 'refund-request', 'amount_minor' => 10000, 'status' => 'review']);
         $gateway = Mockery::mock(KaspiGateway::class);
         $gateway->shouldNotReceive('refund');
         $gateway->shouldNotReceive('cancelInvoice');
         $payments = new Payments($gateway);
-        $this->assertSame('review', $payments->refund($refund->reference)->refund_status);
+        $this->assertSame('review', $payments->refund($refund->reference, '100.00', 'refund-request')->status);
         $this->assertSame('review', $payments->cancelInvoice($cancel->reference)->cancel_status);
+    }
+
+    /** @dataProvider refundAvailability */
+    public function test_can_refund_preserves_existing_eligibility(array $attributes, bool $expected): void
+    {
+        $operation = new Operation($attributes + ['amount' => '100.00', 'status' => 'paid', 'operation_id' => '123',
+            'refund_status' => null, 'write_action' => null]);
+        $this->assertSame($expected, $operation->canRefund());
+    }
+
+    public static function refundAvailability(): array
+    {
+        return [
+            'paid and available' => [[], true],
+            'pending' => [['status' => 'pending'], false],
+            'review' => [['status' => 'review'], false],
+            'failed' => [['status' => 'failed'], false],
+            'expired' => [['status' => 'expired'], false],
+            'cancelled' => [['status' => 'cancelled'], false],
+            'missing bank ID' => [['operation_id' => null], false],
+            'empty bank ID' => [['operation_id' => ''], false],
+            'zero bank ID' => [['operation_id' => '0'], false],
+            'refund under review' => [['refund_status' => 'review'], false],
+            'refund completed' => [['refund_status' => 'refunded'], false],
+            'refund failed' => [['refund_status' => 'failed'], true],
+            'bank write reserved' => [['write_action' => 'cancel'], false],
+        ];
+    }
+
+    public function test_refund_rejects_an_unavailable_operation_without_a_bank_write(): void
+    {
+        $operation = $this->operation(['status' => 'paid', 'write_action' => 'cancel']);
+        $gateway = Mockery::mock(KaspiGateway::class);
+        $gateway->shouldNotReceive('refund');
+        $this->expectException(RefundException::class);
+        (new Payments($gateway))->refund($operation->reference, '100.00', 'refund-request');
+    }
+
+    public function test_existing_refund_attempt_returns_before_other_eligibility_checks(): void
+    {
+        $operation = $this->operation(['status' => 'review', 'operation_id' => null, 'refund_status' => 'review']);
+        $refund = Refund::create(['operation_id' => $operation->id, 'reference' => 'refund-request',
+            'amount_minor' => 10000, 'status' => 'review']);
+        $gateway = Mockery::mock(KaspiGateway::class);
+        $gateway->shouldNotReceive('refund');
+        $this->assertSame($refund->id, (new Payments($gateway))->refund($operation->reference, '100.00', 'refund-request')->id);
     }
 
     private function operation(array $attributes = []): Operation

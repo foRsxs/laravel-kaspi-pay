@@ -15,5 +15,6 @@ final class PaymentStatusChanged
         public readonly ?string $refundStatus,
         public readonly ?string $cancelStatus,
         public readonly int $version,
+        public readonly ?array $refund = null,
     ) {}
 }

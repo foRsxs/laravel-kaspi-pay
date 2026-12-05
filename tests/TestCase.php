@@ -22,6 +22,7 @@ abstract class TestCase extends OrchestraTestCase
             'database.default' => 'sqlite',
             'database.connections.sqlite.database' => ':memory:',
             'cache.default' => 'array',
+            'kaspi-pay.dashboard.enabled' => false,
             'kaspi-pay.poll.enabled' => false,
         ]);
     }

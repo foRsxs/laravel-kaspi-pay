@@ -51,7 +51,7 @@ class KaspiAuthenticator
 
     public function confirm(array $identity, array $challenge, string $smsCode): array
     {
-        if (empty($challenge['processId']) || !isset($challenge['createdAt']) || time() - $challenge['createdAt'] > 600 || !preg_match('/^\d{4,8}$/D', $smsCode)) {
+        if (empty($challenge['processId']) || !isset($challenge['createdAt']) || time() - $challenge['createdAt'] > 600 || !Protocol::validSmsCode($smsCode)) {
             throw new KaspiException(KaspiException::AUTH_REJECTED);
         }
         $body = $this->entrance($identity, $challenge, [

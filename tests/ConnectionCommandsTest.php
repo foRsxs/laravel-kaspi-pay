@@ -8,7 +8,7 @@ use Forsxs\KaspiPay\Bank\KaspiAuthenticator;
 use Forsxs\KaspiPay\Bank\KaspiException;
 use Forsxs\KaspiPay\Bank\KaspiGateway;
 use Forsxs\KaspiPay\Connections\ConnectionStore;
-use Illuminate\Support\Facades\Cache;
+use Forsxs\KaspiPay\Connections\ConnectionSetup;
 use Mockery;
 use RuntimeException;
 
@@ -60,19 +60,53 @@ class ConnectionCommandsTest extends TestCase
 
     public function test_parallel_connect_is_rejected_before_authentication(): void
     {
-        $lock = Cache::store()->getStore()->lock('kaspi-pay:connect', 900);
-        $this->assertTrue($lock->get());
         $authenticator = Mockery::mock(KaspiAuthenticator::class);
-        $authenticator->shouldNotReceive('newIdentity');
-        $authenticator->shouldNotReceive('begin');
+        $authenticator->shouldReceive('newIdentity')->once()->andReturn(['privateKey' => 'original']);
+        $authenticator->shouldReceive('begin')->once()->andReturn(['challenge' => 'secret']);
         $this->app->instance(KaspiAuthenticator::class, $authenticator);
-        try {
-            $this->artisan('kaspi-pay:connect')
-                ->expectsOutput('Подключение уже выполняется. Повторите позже.')
-                ->assertFailed();
-        } finally {
-            $lock->release();
-        }
+        $setup = $this->app->make(ConnectionSetup::class);
+        $id = $setup->begin('77001234567', 'web-owner');
+        $this->artisan('kaspi-pay:connect')
+            ->expectsQuestion('Телефон менеджера Kaspi Pay', '77001234567')
+            ->expectsOutput('Подключение уже выполняется. Повторите позже.')
+            ->assertFailed();
+        $this->assertTrue($setup->isPending($id, 'web-owner'));
+    }
+
+    public function test_connect_retries_rejected_sms_without_starting_another_flow(): void
+    {
+        $authenticator = Mockery::mock(KaspiAuthenticator::class);
+        $authenticator->shouldReceive('newIdentity')->once()->andReturn(['privateKey' => 'original']);
+        $authenticator->shouldReceive('begin')->once()->andReturn(['challenge' => 'secret']);
+        $authenticator->shouldReceive('confirm')->once()->withArgs(fn ($identity, $challenge, $code) => $code === '000000')
+            ->andThrow(new KaspiException(KaspiException::AUTH_REJECTED));
+        $authenticator->shouldReceive('confirm')->once()->withArgs(fn ($identity, $challenge, $code) => $code === '123456')
+            ->andReturn(['tokenSN' => 'bank-token', 'vtokenSecret' => base64_encode('secret'), 'profileId' => 123]);
+        $this->app->instance(KaspiAuthenticator::class, $authenticator);
+
+        $this->artisan('kaspi-pay:connect')
+            ->expectsQuestion('Телефон менеджера Kaspi Pay', '77001234567')
+            ->expectsQuestion('Код из SMS', '000000')
+            ->expectsOutput('Код не принят. Повторите ввод кода из SMS.')
+            ->expectsQuestion('Код из SMS', '123456')
+            ->expectsOutput('Kaspi Pay подключён.')
+            ->assertSuccessful();
+    }
+
+    public function test_empty_sms_cancels_the_flow(): void
+    {
+        $authenticator = Mockery::mock(KaspiAuthenticator::class);
+        $authenticator->shouldReceive('newIdentity')->once()->andReturn(['privateKey' => 'original']);
+        $authenticator->shouldReceive('begin')->once()->andReturn(['challenge' => 'secret']);
+        $authenticator->shouldNotReceive('confirm');
+        $this->app->instance(KaspiAuthenticator::class, $authenticator);
+
+        $this->artisan('kaspi-pay:connect')
+            ->expectsQuestion('Телефон менеджера Kaspi Pay', '77001234567')
+            ->expectsQuestion('Код из SMS', '')
+            ->expectsOutput('Код из SMS не указан.')
+            ->assertFailed();
+        $this->assertNull(\Forsxs\KaspiPay\Connections\Connection::findOrFail(1)->setup_id);
     }
 
     public function test_check_reports_safe_success(): void

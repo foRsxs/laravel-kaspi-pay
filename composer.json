@@ -1,8 +1,14 @@
 {
     "name": "forsxs/laravel-kaspi-pay",
-    "description": "Kaspi Pay for Laravel with dynamic QR payments, remote invoices, full refunds, and automatic payment reconciliation.",
+    "description": "Kaspi Pay for Laravel with QR payments, remote invoices, partial refunds, and automatic reconciliation.",
+    "keywords": ["kaspi", "laravel", "payments", "qr", "kazakhstan"],
+    "homepage": "https://github.com/foRsxs/laravel-kaspi-pay",
     "type": "library",
     "license": "MIT",
+    "support": {
+        "issues": "https://github.com/foRsxs/laravel-kaspi-pay/issues",
+        "source": "https://github.com/foRsxs/laravel-kaspi-pay"
+    },
     "require": {
         "php": "^8.1",
         "ext-openssl": "*",

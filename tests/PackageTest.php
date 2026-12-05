@@ -7,11 +7,13 @@ namespace Forsxs\KaspiPay\Tests;
 use Forsxs\KaspiPay\Bank\KaspiAuthenticator;
 use Forsxs\KaspiPay\Connections\ConnectionStore;
 use Forsxs\KaspiPay\Events\PaymentStatusChanged;
+use Forsxs\KaspiPay\Facades\KaspiPay;
 use Forsxs\KaspiPay\Payments\Payments;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 
 final class PackageTest extends TestCase
@@ -29,6 +31,12 @@ final class PackageTest extends TestCase
         }
     }
 
+    public function testDashboardRoutesAreDisabledByDefault(): void
+    {
+        self::assertFalse(Route::has('kaspi-pay.dashboard'));
+        self::assertFalse(Route::has('kaspi-pay.dashboard.history'));
+    }
+
     public function testPollingScheduleIsOptIn(): void
     {
         self::assertSame([], $this->app->make(Schedule::class)->events());
@@ -44,7 +52,7 @@ final class PackageTest extends TestCase
         self::assertTrue($events[0]->runInBackground);
     }
 
-    public function testContainerBoundPackageReconcilesAPaymentWithoutAnApplicationModel(): void
+    public function testFacadeCreatesChecksAndRefundsAPaymentWithoutAnApplicationModel(): void
     {
         $connections = $this->app->make(ConnectionStore::class);
         $connections->identity(fn () => $this->app->make(KaspiAuthenticator::class)->newIdentity());
@@ -55,16 +63,21 @@ final class PackageTest extends TestCase
         ]);
         Http::fakeSequence()
             ->push(['StatusCode' => 0, 'Data' => ['QrOperationId' => 321, 'QrToken' => 'https://qr.kaspi.kz/example']])
-            ->push(['Data' => ['QrOperationId' => 321, 'Status' => 'Processed', 'Amount' => 1500.5]]);
+            ->push(['Data' => ['QrOperationId' => 321, 'Status' => 'Processed', 'Amount' => 1500.5]])
+            ->push(['StatusCode' => 0]);
         Event::fake([PaymentStatusChanged::class]);
 
         $reference = 'billing:5ab45cff-043a-4f7a-88da-00c4831288f5';
+        self::assertSame('pending', KaspiPay::createQr($reference, '1500.50')->status);
+        self::assertSame('1500.50', KaspiPay::find($reference)->amount);
+        self::assertSame('paid', KaspiPay::refresh($reference)->status);
+        self::assertSame('refunded', KaspiPay::refund($reference, '500.00', 'refund-1')->status);
+
         $payments = $this->app->make(Payments::class);
-        self::assertSame('pending', $payments->createQr($reference, '1500.50')->status);
-        self::assertSame('1500.50', $payments->find($reference)->amount);
-        self::assertSame('paid', $payments->refresh($reference)->status);
-        Http::assertSentCount(2);
+        self::assertSame('partial', $payments->find($reference)->refund_status);
+        self::assertSame('1000.50', KaspiPay::history(search: $reference)->items()[0]->remainingRefundAmount());
+        Http::assertSentCount(3);
         Event::assertDispatched(PaymentStatusChanged::class, fn (PaymentStatusChanged $event): bool =>
-            $event->reference === $reference && $event->status === 'paid');
+            $event->reference === $reference && $event->status === 'paid' && $event->refund === null);
     }
 }

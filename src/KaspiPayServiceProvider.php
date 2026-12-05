@@ -22,6 +22,12 @@ final class KaspiPayServiceProvider extends ServiceProvider
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
+        if ($this->app['config']->get('kaspi-pay.dashboard.enabled')) {
+            $this->loadViewsFrom(__DIR__.'/../resources/views', 'kaspi-pay');
+            $this->loadTranslationsFrom(__DIR__.'/../resources/lang', 'kaspi-pay');
+            $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
+        }
+
         if (! $this->app->runningInConsole()) {
             return;
         }

@@ -8,6 +8,36 @@ use Illuminate\Support\Str;
 
 class ConnectionStore
 {
+    /** Dashboard summary; never return encrypted account, session or device values. */
+    public function status(): array
+    {
+        $connection = Connection::query()->find(1);
+        $session = $connection?->session;
+        $connectedBefore = $connection && ($session !== null || $connection->generation !== null
+            || $connection->getRawOriginal('account') !== null);
+        $phone = is_array($session) ? ($session['phone'] ?? null) : null;
+        $digits = is_string($phone) || is_int($phone) ? preg_replace('/[^0-9]/', '', (string) $phone) : '';
+        $maskedPhone = strlen($digits) >= 10
+            ? '+7 *** *** '.substr($digits, -4, 2).' '.substr($digits, -2)
+            : null;
+        $organization = is_array($session) && is_string($session['orgName'] ?? null)
+            ? $session['orgName'] : null;
+
+        return [
+            'state' => $connection?->is_active && is_array($session) ? 'active' : ($connectedBefore ? 'expired' : 'disconnected'),
+            'organization' => $organization,
+            'phone' => $maskedPhone,
+            'verified_at' => $connection?->verified_at,
+            'last_poll_completed_at' => $connection?->last_poll_completed_at,
+        ];
+    }
+
+    public function markPollCompleted(): void
+    {
+        $this->ensureRow();
+        Connection::query()->whereKey(1)->update(['last_poll_completed_at' => now()]);
+    }
+
     public function identity(callable $generate): array
     {
         $this->ensureRow();
@@ -58,7 +88,7 @@ class ConnectionStore
                 $account['profileId'] !== (string) $profileId
                 || (isset($account['organizationId']) && $account['organizationId'] !== $organizationId)
             )) {
-                throw new ConnectionException('Подключение другого банковского счёта запрещено.');
+                throw new ConnectionException('Подключение другого банковского счёта запрещено.', ConnectionException::ACCOUNT_MISMATCH);
             }
 
             $connection->account = [

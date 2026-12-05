@@ -12,7 +12,7 @@ class Connection extends Model
 
     protected $guarded = [];
 
-    protected $hidden = ['identity', 'session', 'account'];
+    protected $hidden = ['identity', 'session', 'account', 'setup_id', 'setup_owner', 'setup_state', 'setup_challenge', 'setup_expires_at'];
 
     protected $casts = [
         'identity' => 'encrypted:array',
@@ -20,5 +20,8 @@ class Connection extends Model
         'account' => 'encrypted:array',
         'is_active' => 'boolean',
         'verified_at' => 'datetime',
+        'setup_challenge' => 'encrypted:array',
+        'setup_expires_at' => 'datetime',
+        'last_poll_completed_at' => 'datetime',
     ];
 }
