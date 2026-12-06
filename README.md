@@ -65,6 +65,16 @@ Gate::define('manageKaspiPay', fn ($user): bool => $user->can('manage-payments')
 php artisan vendor:publish --tag=kaspi-pay-config
 ```
 
+На скриншотах показаны демонстрационные данные.
+
+**Управление подключением**
+
+![Управление подключением к Kaspi Pay и параметры автосверки](docs/images/dashboard.jpg)
+
+**История платежей**
+
+![История платежей Kaspi Pay с поиском, фильтром статуса и возвратами](docs/images/payment-history.jpg)
+
 ## Платежи
 
 `paymentReference` — уникальный идентификатор одной попытки оплаты, который задаёт приложение. Сохраните его связь с заказом и зафиксируйте транзакцию **до** вызова пакета. Он попадёт в `kaspi_pay_operations.reference`, а Kaspi назначит собственный `operation_id`.
