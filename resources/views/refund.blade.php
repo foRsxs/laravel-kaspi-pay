@@ -10,7 +10,11 @@
 <body>
 <main class="kp-page">
     <section class="kp-shell" aria-labelledby="kp-title">
-        <header class="kp-header">
+        <header class="kp-header kp-header-with-back">
+            <a class="kp-button kp-secondary kp-back-button" href="{{ route('kaspi-pay.dashboard.history') }}">
+                <span aria-hidden="true">←</span>
+                {{ __('kaspi-pay::dashboard.back') }}
+            </a>
             <div class="kp-heading">
                 <h1 id="kp-title">{{ __('kaspi-pay::dashboard.refund.title') }}</h1>
             </div>
@@ -51,7 +55,7 @@
             </form>
             <div class="kp-actions">
                 <button class="kp-button kp-refund-confirm" form="kp-refund-form" type="submit">{{ __('kaspi-pay::dashboard.refund.confirm') }}</button>
-                <a class="kp-button kp-secondary" href="{{ route('kaspi-pay.dashboard.history') }}">{{ __('kaspi-pay::dashboard.refund.back') }}</a>
+                <a class="kp-button kp-secondary" href="{{ route('kaspi-pay.dashboard.history') }}">{{ __('kaspi-pay::dashboard.cancel') }}</a>
             </div>
         </div>
     </section>

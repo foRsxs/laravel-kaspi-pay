@@ -9,7 +9,7 @@
 Установка из Packagist и подключение счёта из консоли Laravel.
 
 ```sh
-composer require 'forsxs/laravel-kaspi-pay:^0.2'
+composer require 'forsxs/laravel-kaspi-pay'
 php artisan migrate
 php artisan kaspi-pay:connect
 php artisan kaspi-pay:check
@@ -22,6 +22,24 @@ composer config repositories.kaspi-pay vcs https://github.com/foRsxs/laravel-kas
 ```
 
 Для подключения нужны телефон аккаунта Kaspi Pay и код из SMS. Повторный вход обновляет сессию того же счёта. Данные подключения, ключ устройства и телефон получателя счёта шифруются ключом Laravel — сохраняйте `APP_KEY` вместе с резервной копией БД.
+
+### Проверка подключения
+
+При наличии активной сохранённой сессии `KaspiPay::connectionStatus()` проверяет её запросом к Kaspi Pay.
+
+```php
+use Forsxs\KaspiPay\Facades\KaspiPay;
+
+$status = KaspiPay::connectionStatus();
+$isConnected = $status === 'active';
+```
+
+- `active` — Kaspi Pay подтвердил сессию.
+- `disconnected` — счёт ещё не подключали.
+- `expired` — сессия ранее подключённого счёта истекла.
+- `unavailable` — проверка недоступна из-за ошибки связи, ответа банка или смены сессии во время запроса.
+
+`KaspiPay::isConnected()` выполняет ту же проверку и возвращает `true` только для `active`.
 
 ## Панель
 
@@ -77,6 +95,24 @@ $history = KaspiPay::history(search: 'invoice-', status: 'paid', perPage: 25);
 - Создание, отмену и возврат вызывайте после фиксации транзакции приложения. Пакет сохраняет попытку до запроса в Kaspi.
 - Для QR используйте `qr_url`, `payment_url` и `expires_at`. Оплату подтверждает только `status=paid`; результаты возврата и отмены находятся в `refund_status` и `cancel_status`.
 - `find()` читает локальную запись, `refresh()` запрашивает банк при наличии `operation_id`, `history()` возвращает локальный журнал с пагинацией. Для внедрения через контейнер используйте `Forsxs\KaspiPay\Payments\Payments` — тот же сервис, что вызывает фасад.
+
+## Справочник фасада
+
+Методы доступны через `Forsxs\KaspiPay\Facades\KaspiPay`. `Operation` и `Refund` — модели из `Forsxs\KaspiPay\Payments`. `LengthAwarePaginator` возвращает страницы с моделями `Operation`.
+
+| Метод | Результат | Назначение |
+| --- | --- | --- |
+| `isConnected()` | `bool` | Проверяет сессию в Kaspi Pay и возвращает `true` при подтверждении. |
+| `connectionStatus()` | `string` | Возвращает результат [проверки подключения](#проверка-подключения). |
+| `createQr(string $reference, string\|int $amount)` | `Operation` | Создаёт QR-платёж в Kaspi Pay. |
+| `createInvoice(string $reference, string\|int $amount, string $phone, string $comment = '')` | `Operation` | Выставляет удалённый счёт на указанный телефон. |
+| `find(string $reference)` | `Operation\|null` | Ищет сохранённый платёж в БД по точному `reference`. |
+| `refresh(string $reference)` | `Operation` | Обновляет статус платежа по данным Kaspi Pay при наличии банковского ID. |
+| `reconcile(string $reference, string $operationId)` | `Operation` | Восстанавливает прерванное создание платежа. Проверяет статус и сумму в Kaspi Pay, привязывает банковский ID и обновляет запись. |
+| `cancelInvoice(string $reference)` | `Operation` | Запрашивает отмену неоплаченного удалённого счёта. |
+| `refund(string $reference, string\|int $amount, string $refundReference)` | `Refund` | Запрашивает [частичный или полный возврат](#частичный-возврат) в пределах доступного остатка. |
+| `history(?string $search = null, ?string $status = null, int $perPage = 25, ?int $page = null)` | `LengthAwarePaginator` | Читает журнал из БД. Поддерживает поиск по началу `reference` или `operation_id`, фильтр по статусу и пагинацию. |
+| `deliverEvents(int $limit = 20)` | `int` | Доставляет ожидающие события `PaymentStatusChanged` и возвращает число успешно доставленных событий. |
 
 ## Частичный возврат
 

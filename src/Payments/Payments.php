@@ -7,6 +7,7 @@ namespace Forsxs\KaspiPay\Payments;
 use Forsxs\KaspiPay\Bank\KaspiException;
 use Forsxs\KaspiPay\Bank\KaspiGateway;
 use Forsxs\KaspiPay\Bank\Protocol;
+use Forsxs\KaspiPay\Connections\ConnectionStore;
 use Forsxs\KaspiPay\Events\PaymentStatusChanged;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -33,6 +34,24 @@ class Payments
     ];
 
     public function __construct(private KaspiGateway $gateway) {}
+
+    public function isConnected(): bool
+    {
+        return $this->connectionStatus() === 'active';
+    }
+
+    public function connectionStatus(): string
+    {
+        try {
+            $this->gateway->checkConnection();
+        } catch (KaspiException) {
+            $state = app(ConnectionStore::class)->status()['state'];
+
+            return $state === 'active' ? 'unavailable' : $state;
+        }
+
+        return 'active';
+    }
 
     public function createQr(string $reference, string|int $amount): Operation
     {

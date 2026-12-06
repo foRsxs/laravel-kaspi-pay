@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Forsxs\KaspiPay\Tests;
 
-use Forsxs\KaspiPay\Connections\Connection;
+use Forsxs\KaspiPay\Bank\KaspiAuthenticator;
+use Forsxs\KaspiPay\Bank\Protocol;
 use Forsxs\KaspiPay\Connections\ConnectionStore;
+use Forsxs\KaspiPay\Facades\KaspiPay;
 use Forsxs\KaspiPay\Payments\Operation;
 use Forsxs\KaspiPay\Payments\Payments;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
 use Mockery;
 use RuntimeException;
 
@@ -16,18 +19,99 @@ class DashboardStatusTest extends TestCase
 {
     public function test_never_connected_and_expired_accounts_are_distinct(): void
     {
+        Http::fake();
         $store = $this->app->make(ConnectionStore::class);
         $this->assertSame([
             'state' => 'disconnected', 'organization' => null, 'phone' => null,
             'verified_at' => null, 'last_poll_completed_at' => null,
         ], $store->status());
+        $this->assertSame('disconnected', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
 
         $store->identity(fn () => ['privateKey' => 'secret-device-key']);
         $this->assertSame('disconnected', $store->status()['state']);
+        $this->assertSame('disconnected', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
         $store->saveSession($this->bankSession());
         $store->invalidate($store->active()['generation']);
         $this->assertSame('expired', $store->status()['state']);
         $this->assertNull($store->status()['verified_at']);
+        $this->assertSame('expired', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
+        Http::assertNothingSent();
+    }
+
+    public function test_connection_status_verifies_the_session_with_the_bank(): void
+    {
+        $store = $this->connectedStore();
+        $this->assertNull($store->status()['verified_at']);
+        Http::fake([Protocol::QRPAY.'/v02/history/operations' => Http::response(['StatusCode' => 0])]);
+
+        $this->assertSame('active', KaspiPay::connectionStatus());
+        $this->assertInstanceOf(Carbon::class, $store->status()['verified_at']);
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && $request->url() === Protocol::QRPAY.'/v02/history/operations');
+        Http::assertSentCount(1);
+    }
+
+    public function test_is_connected_checks_the_bank_on_each_call_and_stops_after_rejection(): void
+    {
+        $store = $this->connectedStore();
+        Http::fake([Protocol::QRPAY.'/v02/history/operations' => Http::sequence()
+            ->push(['StatusCode' => 0])
+            ->push(['StatusCode' => '-101001'])]);
+
+        $this->assertTrue(KaspiPay::isConnected());
+        $this->assertFalse(KaspiPay::isConnected());
+        $this->assertSame('expired', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
+        $this->assertNull($store->active());
+        $this->assertNull($store->status()['verified_at']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_bank_rejection_returns_expired_and_does_not_send_another_request(): void
+    {
+        $store = $this->connectedStore();
+        Http::fake([Protocol::QRPAY.'/v02/history/operations' => Http::response(['StatusCode' => '-101001'])]);
+
+        $this->assertSame('expired', KaspiPay::connectionStatus());
+        $this->assertSame('expired', KaspiPay::connectionStatus());
+        $this->assertNull($store->active());
+        Http::assertSentCount(1);
+    }
+
+    public function test_temporary_bank_failure_preserves_the_session_and_allows_rechecking(): void
+    {
+        $store = $this->connectedStore();
+        $before = $store->active();
+        Http::fake([Protocol::QRPAY.'/v02/history/operations' => Http::sequence()
+            ->push([], 503)->push([], 503)->push(['StatusCode' => 0])]);
+
+        $this->assertSame('unavailable', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
+        $this->assertSame($before, $store->active());
+        $this->assertSame('active', $store->status()['state']);
+        $this->assertNull($store->status()['verified_at']);
+        $this->assertSame('active', KaspiPay::connectionStatus());
+        Http::assertSentCount(3);
+    }
+
+    public function test_session_replaced_during_check_is_unavailable_and_remains_unverified(): void
+    {
+        $store = $this->connectedStore();
+        $generation = $store->active()['generation'];
+        Http::fake([Protocol::QRPAY.'/v02/history/operations' => function () use ($store) {
+            $store->saveSession($store->active()['session']);
+
+            return Http::response(['StatusCode' => 0]);
+        }]);
+
+        $this->assertSame('unavailable', KaspiPay::connectionStatus());
+        $this->assertFalse(KaspiPay::isConnected());
+        $this->assertNotSame($generation, $store->active()['generation']);
+        $this->assertNull($store->status()['verified_at']);
+        Http::assertSentCount(2);
     }
 
     public function test_summary_contains_only_safe_fields_and_masks_phone(): void
@@ -101,6 +185,17 @@ class DashboardStatusTest extends TestCase
             $this->assertSame('Delivery failed', $exception->getMessage());
         }
         $this->assertNull($this->app->make(ConnectionStore::class)->status()['last_poll_completed_at']);
+    }
+
+    private function connectedStore(): ConnectionStore
+    {
+        $store = $this->app->make(ConnectionStore::class);
+        $store->identity(fn () => (new KaspiAuthenticator())->newIdentity());
+        $store->saveSession(array_replace($this->bankSession(), [
+            'vtokenSecret' => base64_encode(str_repeat('s', 32)),
+        ]));
+
+        return $store;
     }
 
     private function bankSession(): array

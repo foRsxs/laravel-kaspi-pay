@@ -214,6 +214,44 @@ final class DashboardTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function testHistoryNumberedPaginationKeepsSearchAndStatusFilters(): void
+    {
+        $this->asAdministrator();
+        $this->get(self::PATH.'/history')->assertOk()
+            ->assertSee('Платежи не найдены')
+            ->assertDontSee('Здесь появятся платежи, созданные через это подключение.')
+            ->assertDontSee('class="kp-pagination"', escape: false);
+        $this->get(self::PATH.'/history?search=missing')->assertOk()
+            ->assertSee(__('kaspi-pay::dashboard.history.empty_filtered'));
+
+        for ($number = 1; $number <= 351; $number++) {
+            Operation::create([
+                'reference' => sprintf('billing-%03d', $number),
+                'type' => 'qr', 'amount' => '20.00', 'status' => 'paid',
+            ]);
+        }
+        Operation::create(['reference' => 'billing-pending', 'type' => 'qr', 'amount' => '20.00', 'status' => 'pending']);
+        Operation::create(['reference' => 'unrelated', 'type' => 'qr', 'amount' => '20.00', 'status' => 'paid']);
+
+        $firstPage = $this->get(self::PATH.'/history?search=billing&status=paid')->assertOk()
+            ->assertSee('billing-351')->assertDontSee('billing-326')
+            ->assertDontSee('billing-pending')->assertDontSee('unrelated')
+            ->assertSee('aria-current="page"', escape: false)
+            ->assertSee('kp-pagination-ellipsis', escape: false);
+        $document = new \DOMDocument;
+        $document->loadHTML('<?xml encoding="UTF-8">'.$firstPage->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $links = (new \DOMXPath($document))->query('//nav[contains(@class, "kp-pagination")]//a[normalize-space(.)="2"]');
+        self::assertCount(1, $links);
+        $nextPageUrl = $links->item(0)->getAttribute('href');
+        parse_str(parse_url($nextPageUrl, PHP_URL_QUERY), $query);
+        self::assertSame(['search' => 'billing', 'status' => 'paid', 'page' => '2'], $query);
+
+        $this->get($nextPageUrl)->assertOk()->assertSee('billing-326')->assertDontSee('billing-351')
+            ->assertDontSee('billing-pending')->assertDontSee('unrelated')
+            ->assertSee('aria-current="page">2</span>', escape: false);
+        Http::assertNothingSent();
+    }
+
     public function testUpgradeKeepsTheAlreadyConnectedAccountAndJournal(): void
     {
         $this->artisan('migrate:rollback', [
@@ -250,6 +288,7 @@ final class DashboardTest extends TestCase
         $history = self::PATH.'/history';
 
         $this->get($history)->assertOk()->assertSee($path, escape: false)
+            ->assertSeeText('Возврат: refund-payment')->assertDontSee('kp-refund-total')
             ->assertDontSee(self::PATH.'/history/'.$unpaid->id.'/refund', escape: false);
         $form = $this->get($path)->assertOk()->assertSee('2450.50')->assertSee('refund-payment')
             ->assertSee('name="_token"', escape: false)->assertSee('name="amount"', escape: false);
@@ -268,7 +307,8 @@ final class DashboardTest extends TestCase
         Event::assertDispatched(PaymentStatusChanged::class, static fn (PaymentStatusChanged $event) =>
             $event->reference === 'refund-payment' && $event->refundStatus === 'partial'
             && $event->refund['reference'] === $reference && $event->refund['amount'] === '450.49');
-        $this->get($history)->assertOk()->assertSee('450.49')->assertSee('2000.01')->assertSee($path, escape: false);
+        $this->get($history)->assertOk()->assertSee($path, escape: false)
+            ->assertSeeText('Возвращено: 450.49 KZT')->assertSeeText('Остаток: 2000.01 KZT');
 
         $remainderReference = $this->refundReference($this->get($path)->assertOk()->assertSee('2000.01'));
         self::assertNotSame($reference, $remainderReference);
@@ -283,7 +323,8 @@ final class DashboardTest extends TestCase
         $payment->refresh();
         self::assertSame('refunded', $payment->refund_status);
         self::assertSame('0.00', $payment->remainingRefundAmount());
-        $this->get($history)->assertOk()->assertDontSee($path, escape: false);
+        $this->get($history)->assertOk()->assertDontSee($path, escape: false)
+            ->assertSeeText('Возвращено: 2450.50 KZT')->assertSeeText('Остаток: 0.00 KZT');
         Event::assertDispatchedTimes(PaymentStatusChanged::class, 2);
     }
 

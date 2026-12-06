@@ -10,12 +10,12 @@
 <body>
 <main class="kp-page">
     <section class="kp-shell kp-history-shell" aria-labelledby="kp-title">
-        <header class="kp-header kp-history-header">
+        <header class="kp-header kp-header-with-back">
+            <a class="kp-button kp-secondary kp-back-button" href="{{ route('kaspi-pay.dashboard') }}"><span aria-hidden="true">←</span> {{ __('kaspi-pay::dashboard.history.back') }}</a>
             <div class="kp-heading">
                 <h1 id="kp-title">{{ __('kaspi-pay::dashboard.history.title') }}</h1>
                 <p>{{ __('kaspi-pay::dashboard.history.subtitle') }}</p>
             </div>
-            <a class="kp-back" href="{{ route('kaspi-pay.dashboard') }}">{{ __('kaspi-pay::dashboard.history.back') }}</a>
         </header>
         <div class="kp-history-body">
             @if (in_array(session('kaspi-pay.refund_status'), ['refunded', 'review', 'failed', 'not_connected', 'unavailable'], true))
@@ -45,7 +45,9 @@
             @if ($payments->isEmpty())
                 <div class="kp-empty" role="status">
                     <h2>{{ __('kaspi-pay::dashboard.history.empty_title') }}</h2>
-                    <p>{{ __('kaspi-pay::dashboard.history.'.($search !== '' || $selectedStatus !== 'all' ? 'empty_filtered' : 'empty_hint')) }}</p>
+                    @if ($search !== '' || $selectedStatus !== 'all')
+                        <p>{{ __('kaspi-pay::dashboard.history.empty_filtered') }}</p>
+                    @endif
                 </div>
             @else
                 <div class="kp-table-scroll" role="region" aria-label="{{ __('kaspi-pay::dashboard.history.table_label') }}" tabindex="0">
@@ -79,7 +81,7 @@
                                     <td>{{ __('kaspi-pay::dashboard.history.types.'.$payment->type) }}</td>
                                     <td class="kp-money">
                                         {{ $payment->amount }} <span class="kp-currency">{{ $payment->currency }}</span>
-                                        @if ($payment->status === 'paid')
+                                        @if ($payment->status === 'paid' && $payment->refundedAmount() !== '0.00')
                                             <span class="kp-refund-total">{{ __('kaspi-pay::dashboard.refund.refunded_amount') }}: {{ $payment->refundedAmount() }} {{ $payment->currency }}</span>
                                             <span class="kp-refund-total">{{ __('kaspi-pay::dashboard.history.refund_balance') }}: {{ $payment->remainingRefundAmount() }} {{ $payment->currency }}</span>
                                         @endif
@@ -99,7 +101,7 @@
                                     </td>
                                     <td class="kp-row-actions">
                                         @if ($payment->canRefund())
-                                            <a href="{{ route('kaspi-pay.dashboard.refund.confirm', ['operation' => $payment]) }}">{{ __('kaspi-pay::dashboard.refund.action') }}<span class="kp-visually-hidden">: {{ $payment->reference }}</span></a>
+                                            <a href="{{ route('kaspi-pay.dashboard.refund.confirm', ['operation' => $payment]) }}">{{ __('kaspi-pay::dashboard.history.refund') }}<span class="kp-visually-hidden">: {{ $payment->reference }}</span></a>
                                         @else
                                             <span class="kp-muted" aria-label="{{ __('kaspi-pay::dashboard.refund.no_actions') }}">—</span>
                                         @endif
@@ -111,19 +113,7 @@
                 </div>
             @endif
 
-            <nav class="kp-pagination" aria-label="{{ __('kaspi-pay::dashboard.history.pagination') }}">
-                @if ($payments->previousPageUrl())
-                    <a class="kp-button kp-secondary" href="{{ $payments->previousPageUrl() }}" rel="prev">{{ __('kaspi-pay::dashboard.history.previous') }}</a>
-                @else
-                    <span class="kp-button kp-secondary" aria-disabled="true">{{ __('kaspi-pay::dashboard.history.previous') }}</span>
-                @endif
-                <span class="kp-page-number">{{ __('kaspi-pay::dashboard.history.page', ['page' => $payments->currentPage()]) }}</span>
-                @if ($payments->nextPageUrl())
-                    <a class="kp-button kp-secondary" href="{{ $payments->nextPageUrl() }}" rel="next">{{ __('kaspi-pay::dashboard.history.next') }}</a>
-                @else
-                    <span class="kp-button kp-secondary" aria-disabled="true">{{ __('kaspi-pay::dashboard.history.next') }}</span>
-                @endif
-            </nav>
+            {{ $payments->onEachSide(1)->links('kaspi-pay::history-pagination') }}
         </div>
     </section>
 </main>

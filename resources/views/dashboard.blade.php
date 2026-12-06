@@ -10,7 +10,7 @@
 <body>
 <main class="kp-page">
     <section class="kp-shell" aria-labelledby="kp-title">
-        <header class="kp-header">
+        <header class="kp-header kp-dashboard-header">
             <span class="kp-mark" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8V5a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h14v11H6a3 3 0 0 1-3-3V6"/><path d="M20 12h-5a2 2 0 0 0 0 4h5"/><path d="M16 14h.01"/></svg>
             </span>
@@ -18,6 +18,9 @@
                 <h1 id="kp-title">Kaspi Pay</h1>
                 <p>{{ __('kaspi-pay::dashboard.subtitle') }}</p>
             </div>
+            <nav class="kp-dashboard-nav" aria-label="{{ __('kaspi-pay::dashboard.navigation') }}">
+                <a class="kp-button kp-secondary" href="{{ route('kaspi-pay.dashboard.history') }}">{{ __('kaspi-pay::dashboard.history.title') }}</a>
+            </nav>
         </header>
 
         <div class="kp-body">
@@ -43,14 +46,8 @@
             @endif
 
             @if ($awaitingCode || $editing || $connection['state'] === 'disconnected')
-                <ol class="kp-steps" aria-label="{{ __('kaspi-pay::dashboard.steps.label') }}">
-                    <li @if (!$awaitingCode) aria-current="step" @endif>{{ __('kaspi-pay::dashboard.steps.phone') }}</li>
-                    <li class="kp-step-arrow" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m6 4 4 4-4 4"/></svg></li>
-                    <li @if ($awaitingCode) aria-current="step" @endif>{{ __('kaspi-pay::dashboard.steps.code') }}</li>
-                </ol>
-
                 @if ($awaitingCode)
-                    <form id="kp-confirm" method="post" action="{{ route('kaspi-pay.dashboard.confirm') }}">
+                    <form id="kp-confirm" class="kp-connect-form" method="post" action="{{ route('kaspi-pay.dashboard.confirm') }}">
                         @csrf
                         <label for="kp-code">{{ __('kaspi-pay::dashboard.code_label') }}</label>
                         <input id="kp-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required autofocus aria-describedby="kp-code-hint" @if (session('kaspi-pay.error') === 'invalid_code') aria-invalid="true" @endif>
@@ -65,7 +62,7 @@
                         </form>
                     </div>
                 @else
-                    <form id="kp-start" method="post" action="{{ route('kaspi-pay.dashboard.start') }}">
+                    <form id="kp-start" class="kp-connect-form" method="post" action="{{ route('kaspi-pay.dashboard.start') }}">
                         @csrf
                         <label for="kp-phone">{{ __('kaspi-pay::dashboard.phone_label') }}</label>
                         <input id="kp-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="32" required aria-describedby="kp-phone-hint" @if ($errors->has('phone')) aria-invalid="true" @endif>
@@ -114,10 +111,6 @@
             @endif
         </div>
 
-        <nav class="kp-dashboard-nav" aria-label="{{ __('kaspi-pay::dashboard.navigation') }}">
-            <a href="{{ route('kaspi-pay.dashboard.history') }}">{{ __('kaspi-pay::dashboard.history.title') }}</a>
-        </nav>
-
         <footer class="kp-footer" aria-labelledby="kp-poll-title">
             <h2 class="kp-footer-label" id="kp-poll-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
@@ -134,6 +127,13 @@
                     @endif
                 </dd></div>
             </dl>
+            <details class="kp-poll-help">
+                <summary>
+                    <span class="kp-help-icon" aria-hidden="true">?</span>
+                    {{ __('kaspi-pay::dashboard.poll.help_label') }}
+                </summary>
+                <p class="kp-note">{{ __('kaspi-pay::dashboard.poll.help') }}</p>
+            </details>
         </footer>
     </section>
 </main>
