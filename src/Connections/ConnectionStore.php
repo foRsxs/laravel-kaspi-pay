@@ -38,6 +38,39 @@ class ConnectionStore
         Connection::query()->whereKey(1)->update(['last_poll_completed_at' => now()]);
     }
 
+    public function notificationSettings(): array
+    {
+        $connection = Connection::query()->useWritePdo()->find(1, ['notification_recipients', 'notification_smtp']);
+
+        return [
+            'recipients' => $connection?->notification_recipients ?? [],
+            'smtp' => $connection?->notification_smtp,
+        ];
+    }
+
+    public function saveNotificationSettings(array $recipients, #[\SensitiveParameter] array $smtp): void
+    {
+        $this->ensureRow();
+
+        Connection::query()->getConnection()->transaction(function () use ($recipients, $smtp): void {
+            $connection = Connection::query()->lockForUpdate()->findOrFail(1);
+            if ($smtp['username'] === null) {
+                $smtp['password'] = null;
+            } elseif ($smtp['password'] === null) {
+                $previous = $connection->notification_smtp ?? [];
+                $endpoint = array_flip(['host', 'port', 'scheme', 'username']);
+                if (array_intersect_key($smtp, $endpoint) != array_intersect_key($previous, $endpoint) || ($previous['password'] ?? null) === null) {
+                    throw new ConnectionException('Введите пароль SMTP.', ConnectionException::SMTP_PASSWORD_REQUIRED);
+                }
+                $smtp['password'] = $previous['password'];
+            }
+
+            $connection->notification_recipients = $recipients;
+            $connection->notification_smtp = $smtp;
+            $connection->save();
+        });
+    }
+
     public function identity(callable $generate): array
     {
         $this->ensureRow();

@@ -39,17 +39,19 @@ final class PackageTest extends TestCase
 
     public function testPollingScheduleIsOptIn(): void
     {
-        self::assertSame([], $this->app->make(Schedule::class)->events());
+        $events = $this->app->make(Schedule::class)->events();
+        self::assertCount(1, $events);
+        self::assertStringContainsString('kaspi-pay:check', $events[0]->command);
 
         $this->app['config']->set('kaspi-pay.poll.enabled', true);
         $this->app->forgetInstance(Schedule::class);
         $events = $this->app->make(Schedule::class)->events();
 
-        self::assertCount(1, $events);
-        self::assertStringContainsString('kaspi-pay:poll', $events[0]->command);
-        self::assertSame(5, $events[0]->repeatSeconds);
-        self::assertTrue($events[0]->withoutOverlapping);
-        self::assertTrue($events[0]->runInBackground);
+        self::assertCount(2, $events);
+        self::assertStringContainsString('kaspi-pay:poll', $events[1]->command);
+        self::assertSame(5, $events[1]->repeatSeconds);
+        self::assertTrue($events[1]->withoutOverlapping);
+        self::assertTrue($events[1]->runInBackground);
     }
 
     public function testFacadeCreatesChecksAndRefundsAPaymentWithoutAnApplicationModel(): void

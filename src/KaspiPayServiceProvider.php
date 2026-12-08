@@ -44,6 +44,11 @@ final class KaspiPayServiceProvider extends ServiceProvider
         ]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('kaspi-pay:check --notifications-only')
+                ->everyFiveMinutes()
+                ->withoutOverlapping(10)
+                ->runInBackground();
+
             if ($this->app['config']->get('kaspi-pay.poll.enabled')) {
                 $schedule->command('kaspi-pay:poll')
                     ->everyFiveSeconds()

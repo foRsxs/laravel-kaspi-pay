@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Forsxs\KaspiPay\Http\DashboardController;
 use Forsxs\KaspiPay\Http\DashboardEnabled;
+use Forsxs\KaspiPay\Http\NotificationSettingsController;
 use Illuminate\Auth\Middleware\Authorize;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
@@ -13,7 +14,7 @@ Route::prefix(config('kaspi-pay.dashboard.path', 'kaspi-pay'))
         DashboardEnabled::class,
         'web',
         ...config('kaspi-pay.dashboard.middleware', ['auth']),
-        Authorize::class.':manageKaspiPay',
+        ...(config('kaspi-pay.dashboard.access_middleware') ?: [Authorize::using('manageKaspiPay')]),
     ])
     ->name('kaspi-pay.dashboard')
     ->controller(DashboardController::class)
@@ -37,4 +38,9 @@ Route::prefix(config('kaspi-pay.dashboard.path', 'kaspi-pay'))
         Route::post('check', 'check')
             ->middleware(ThrottleRequests::class.':10,1,kaspi-pay-check:')
             ->name('.check');
+        Route::get('notifications', [NotificationSettingsController::class, 'show'])->name('.notifications');
+        Route::post('notifications', [NotificationSettingsController::class, 'update'])->name('.notifications.save');
+        Route::post('notifications/test', [NotificationSettingsController::class, 'test'])
+            ->middleware(ThrottleRequests::class.':5,1,kaspi-pay-notification-test:')
+            ->name('.notifications.test');
     });

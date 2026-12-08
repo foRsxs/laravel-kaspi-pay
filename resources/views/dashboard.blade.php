@@ -111,6 +111,10 @@
             @endif
         </div>
 
+        <nav class="kp-notifications-link" aria-label="{{ __('kaspi-pay::dashboard.notifications.title') }}">
+            <a href="{{ route('kaspi-pay.dashboard.notifications') }}">{{ __('kaspi-pay::dashboard.notifications.title') }}</a>
+        </nav>
+
         <footer class="kp-footer" aria-labelledby="kp-poll-title">
             <h2 class="kp-footer-label" id="kp-poll-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>

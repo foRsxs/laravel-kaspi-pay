@@ -7,6 +7,7 @@ return [
         'enabled' => (bool) env('KASPI_PAY_DASHBOARD_ENABLED', false),
         'path' => env('KASPI_PAY_DASHBOARD_PATH', 'kaspi-pay'),
         'middleware' => ['auth'],
+        'access_middleware' => [],
     ],
     'app' => [
         'version' => env('KASPI_PAY_APP_VERSION'),

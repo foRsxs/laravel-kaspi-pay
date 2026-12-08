@@ -9,4 +9,5 @@ use RuntimeException;
 class ConnectionException extends RuntimeException
 {
     public const ACCOUNT_MISMATCH = 1;
+    public const SMTP_PASSWORD_REQUIRED = 2;
 }

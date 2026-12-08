@@ -8,17 +8,22 @@ use Forsxs\KaspiPay\Bank\KaspiAuthenticator;
 use Forsxs\KaspiPay\Bank\KaspiException;
 use Forsxs\KaspiPay\Bank\KaspiGateway;
 use Forsxs\KaspiPay\Bank\Protocol;
+use Forsxs\KaspiPay\Connections\Connection;
 use Forsxs\KaspiPay\Connections\ConnectionStore;
 use Forsxs\KaspiPay\Events\PaymentStatusChanged;
 use Forsxs\KaspiPay\Payments\Operation;
 use Illuminate\Auth\GenericUser;
+use Illuminate\Mail\Transport\ArrayTransport;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Mockery;
+use Orchestra\Testbench\Attributes\DefineEnvironment;
+use Symfony\Component\Mailer\Exception\TransportException;
 
 final class DashboardTest extends TestCase
 {
@@ -43,16 +48,21 @@ final class DashboardTest extends TestCase
         Gate::define('manageKaspiPay', static fn (GenericUser $user): bool => $user->getAuthIdentifier() === 5);
     }
 
+    protected function configureDashboardAccess($app): void
+    {
+        $app['config']->set('kaspi-pay.dashboard.access_middleware', ['can:manage-payments', 'can:access-staff-panel']);
+    }
+
     public function testDashboardUsesTheConfiguredGuardAndProtectsEveryAction(): void
     {
         $this->getJson(self::PATH)->assertUnauthorized();
         $this->actingAs(new GenericUser(['id' => 6]), 'staff');
 
-        foreach (['', '/history', '/assets/dashboard.css'] as $path) {
+        foreach (['', '/history', '/notifications', '/assets/dashboard.css'] as $path) {
             $this->get(self::PATH.$path)->assertForbidden();
         }
 
-        foreach (['/connect', '/confirm', '/cancel', '/check'] as $path) {
+        foreach (['/connect', '/confirm', '/cancel', '/check', '/notifications', '/notifications/test'] as $path) {
             $this->post(self::PATH.$path)->assertForbidden();
         }
 
@@ -61,6 +71,28 @@ final class DashboardTest extends TestCase
             ->assertSee('name="_token"', escape: false);
         $this->get(self::PATH.'/assets/dashboard.css')->assertOk()->assertHeader('Content-Type', 'text/css; charset=UTF-8');
         Http::assertNothingSent();
+    }
+
+    #[DefineEnvironment('configureDashboardAccess')]
+    public function testDashboardUsesAllConfiguredAccessMiddleware(): void
+    {
+        Gate::define('manage-payments', static fn (GenericUser $user): bool => in_array($user->getAuthIdentifier(), [6, 7], true));
+        Gate::define('access-staff-panel', static fn (GenericUser $user): bool => in_array($user->getAuthIdentifier(), [5, 6], true));
+
+        $this->getJson(self::PATH)->assertUnauthorized();
+
+        $this->asAdministrator();
+        $this->get(self::PATH)->assertForbidden();
+        $this->get(self::PATH.'/history')->assertForbidden();
+
+        $this->actingAs(new GenericUser(['id' => 7]), 'staff');
+        $this->get(self::PATH)->assertForbidden();
+        $this->get(self::PATH.'/history')->assertForbidden();
+        $this->post(self::PATH.'/check')->assertForbidden();
+
+        $this->actingAs(new GenericUser(['id' => 6]), 'staff');
+        $this->get(self::PATH)->assertOk();
+        $this->get(self::PATH.'/history')->assertOk();
     }
 
     public function testConfigDisablesAnAlreadyRegisteredDashboard(): void
@@ -78,7 +110,112 @@ final class DashboardTest extends TestCase
         $this->asAdministrator();
 
         $this->post(self::PATH.'/connect', ['phone' => '7001234567'])->assertStatus(419);
+        $this->post(self::PATH.'/notifications', ['notification_recipients' => 'ops@example.com'])->assertStatus(419);
+        $this->post(self::PATH.'/notifications/test', ['test_address' => 'ops@example.com'])->assertStatus(419);
         Http::assertNothingSent();
+    }
+
+    public function testNotificationPageSavesSmtpAndRecipientsWithoutExposingThePassword(): void
+    {
+        $this->asAdministrator();
+        $this->get(self::PATH)->assertOk()
+            ->assertSee('Почтовые уведомления')->assertDontSee('name="password"', escape: false);
+
+        $this->get(self::PATH.'/notifications')->assertOk()->assertSee('Настройки SMTP');
+        $this->post(self::PATH.'/notifications', $this->smtpForm([
+            'notification_recipients' => " owner@example.com, ops@example.com\nowner@example.com ",
+        ]))->assertRedirect(self::PATH.'/notifications')->assertSessionHas('kaspi-pay.notifications_saved', true);
+
+        $connections = $this->app->make(ConnectionStore::class);
+        $settings = $connections->notificationSettings();
+        self::assertSame(['owner@example.com', 'ops@example.com'], $settings['recipients']);
+        self::assertSame('dashboard-smtp-password', $settings['smtp']['password']);
+        self::assertStringNotContainsString('dashboard-smtp-password', Connection::findOrFail(1)->getRawOriginal('notification_smtp'));
+        $this->get(self::PATH.'/notifications')->assertOk()->assertSee('Настройки писем сохранены.')
+            ->assertSee('owner@example.com')->assertSee('ops@example.com')->assertDontSee('dashboard-smtp-password');
+
+        $this->post(self::PATH.'/notifications', $this->smtpForm(['notification_recipients' => '', 'password' => '']))
+            ->assertRedirect(self::PATH.'/notifications');
+        $settings = $connections->notificationSettings();
+        self::assertSame([], $settings['recipients']);
+        self::assertSame('dashboard-smtp-password', $settings['smtp']['password']);
+        self::assertSame('disconnected', $connections->status()['state']);
+        Http::assertNothingSent();
+    }
+
+    public function testDashboardRejectsInvalidNotificationRecipientsAndRetainsTheSavedList(): void
+    {
+        $this->asAdministrator();
+        $this->post(self::PATH.'/notifications', $this->smtpForm())->assertRedirect(self::PATH.'/notifications');
+
+        $this->post(self::PATH.'/notifications', $this->smtpForm([
+            'notification_recipients' => 'ops@example.com, invalid', 'password' => 'unsaved-smtp-secret',
+        ]))->assertRedirect(self::PATH.'/notifications')
+            ->assertSessionHasErrorsIn('mailSettings', ['notification_recipients'])->assertSessionMissing('_old_input.password');
+
+        $this->get(self::PATH.'/notifications')->assertOk()
+            ->assertSee('Введите корректные email-адреса', escape: false)->assertSee('ops@example.com, invalid')
+            ->assertDontSee('unsaved-smtp-secret');
+        self::assertSame(['owner@example.com'], $this->app->make(ConnectionStore::class)->notificationSettings()['recipients']);
+        Http::assertNothingSent();
+    }
+
+    public function testChangingTheSmtpEndpointRequiresItsOwnPassword(): void
+    {
+        $this->asAdministrator();
+        $this->post(self::PATH.'/notifications', $this->smtpForm())->assertRedirect(self::PATH.'/notifications');
+
+        $this->post(self::PATH.'/notifications', $this->smtpForm(['host' => 'other.example.com', 'password' => '']))
+            ->assertSessionHasErrorsIn('mailSettings', ['password']);
+
+        $smtp = $this->app->make(ConnectionStore::class)->notificationSettings()['smtp'];
+        self::assertSame('smtp.example.com', $smtp['host']);
+        self::assertSame('dashboard-smtp-password', $smtp['password']);
+    }
+
+    public function testNotificationPageSendsATestMessageWithTheSavedSmtp(): void
+    {
+        $this->asAdministrator();
+        config()->set('mail.default', 'array');
+        $transport = new ArrayTransport;
+        Mail::extend('smtp', static function (array $config) use ($transport): ArrayTransport {
+            self::assertSame('smtp.example.com', $config['host']);
+            self::assertSame(465, $config['port']);
+            self::assertSame('smtps', $config['scheme']);
+            self::assertSame('mailer@example.com', $config['username']);
+            self::assertSame('dashboard-smtp-password', $config['password']);
+
+            return $transport;
+        });
+
+        $this->post(self::PATH.'/notifications/test', ['test_address' => 'test@example.com'])
+            ->assertSessionHasErrorsIn('testMail', ['test_address']);
+        $this->post(self::PATH.'/notifications', $this->smtpForm())->assertRedirect(self::PATH.'/notifications');
+        $this->post(self::PATH.'/notifications/test', ['test_address' => 'test@example.com'])
+            ->assertRedirect(self::PATH.'/notifications#kp-mail-test-title')
+            ->assertSessionHas('kaspi-pay.notifications_test_sent', true);
+
+        self::assertCount(1, $transport->messages());
+        $message = $transport->messages()->first()->getOriginalMessage();
+        self::assertSame('test@example.com', $message->getTo()[0]->getAddress());
+        self::assertSame('sender@example.com', $message->getFrom()[0]->getAddress());
+        self::assertSame('Проверка почты Kaspi Pay', $message->getSubject());
+        self::assertNull(Connection::findOrFail(1)->expiry_notified_generation);
+        Http::assertNothingSent();
+    }
+
+    public function testNotificationPageReportsASafeTestDeliveryFailure(): void
+    {
+        $this->asAdministrator();
+        Mail::extend('smtp', static function (): never {
+            throw new TransportException('private-transport-response');
+        });
+
+        $this->post(self::PATH.'/notifications', $this->smtpForm())->assertRedirect(self::PATH.'/notifications');
+        $this->post(self::PATH.'/notifications/test', ['test_address' => 'test@example.com'])
+            ->assertSessionHasErrorsIn('testMail', ['test_address']);
+        $this->get(self::PATH.'/notifications')->assertOk()->assertSee('Не удалось отправить тестовое письмо')
+            ->assertDontSee('private-transport-response');
     }
 
     public function testBrowserConnectsBySmsWithoutFlashingTheCodeOrCredentials(): void
@@ -404,6 +541,16 @@ final class DashboardTest extends TestCase
     private function asAdministrator(): void
     {
         $this->actingAs(new GenericUser(['id' => 5]), 'staff');
+    }
+
+    private function smtpForm(array $overrides = []): array
+    {
+        return array_replace([
+            'host' => 'smtp.example.com', 'port' => '465', 'scheme' => 'smtps',
+            'username' => 'mailer@example.com', 'password' => 'dashboard-smtp-password',
+            'from_address' => 'sender@example.com', 'from_name' => 'Kaspi Pay',
+            'notification_recipients' => 'owner@example.com',
+        ], $overrides);
     }
 
     private function keepBrowserSession(): void
