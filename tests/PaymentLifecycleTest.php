@@ -15,6 +15,7 @@ use Forsxs\KaspiPay\Payments\Payments;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class PaymentLifecycleTest extends TestCase
 {
@@ -290,7 +291,7 @@ class PaymentLifecycleTest extends TestCase
         $this->assertSame('review', $payments->cancelInvoice($cancel->reference)->cancel_status);
     }
 
-    /** @dataProvider refundAvailability */
+    #[DataProvider('refundAvailability')]
     public function test_can_refund_preserves_existing_eligibility(array $attributes, bool $expected): void
     {
         $operation = new Operation($attributes + ['amount' => '100.00', 'status' => 'paid', 'operation_id' => '123',

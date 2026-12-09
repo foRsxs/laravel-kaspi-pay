@@ -9,6 +9,7 @@ use Forsxs\KaspiPay\Connections\ConnectionException;
 use Forsxs\KaspiPay\Connections\ConnectionStore;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class ConnectionStoreTest extends TestCase
 {
@@ -97,7 +98,7 @@ class ConnectionStoreTest extends TestCase
         $this->assertSame('new-token', $this->store()->active()['session']['tokenSN']);
     }
 
-    /** @dataProvider changedAccounts */
+    #[DataProvider('changedAccounts')]
     public function test_other_account_is_rejected_even_after_invalidation(array $changes): void
     {
         $this->store()->identity(fn () => ['privateKey' => 'original']);

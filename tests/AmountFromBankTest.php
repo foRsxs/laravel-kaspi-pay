@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace Forsxs\KaspiPay\Tests;
 
 use Forsxs\KaspiPay\Payments\Amount;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class AmountFromBankTest extends TestCase
 {
-    /** @dataProvider validAmounts */
+    #[DataProvider('validAmounts')]
     public function test_accepts_exact_bank_amounts(mixed $input, string $expected): void
     {
         self::assertSame($expected, Amount::fromBank($input));
@@ -40,7 +41,7 @@ class AmountFromBankTest extends TestCase
         ];
     }
 
-    /** @dataProvider invalidAmounts */
+    #[DataProvider('invalidAmounts')]
     public function test_rejects_ambiguous_or_inexact_bank_amounts(mixed $input): void
     {
         self::assertNull(Amount::fromBank($input));
@@ -62,7 +63,7 @@ class AmountFromBankTest extends TestCase
         ];
     }
 
-    /** @dataProvider validRefundAmounts */
+    #[DataProvider('validRefundAmounts')]
     public function test_refund_amounts_return_exact_unsigned_magnitudes(mixed $input, string $expected): void
     {
         self::assertSame($expected, Amount::fromBankRefund($input));
@@ -82,7 +83,7 @@ class AmountFromBankTest extends TestCase
         ];
     }
 
-    /** @dataProvider invalidRefundAmounts */
+    #[DataProvider('invalidRefundAmounts')]
     public function test_refund_parsing_does_not_accept_arbitrary_negative_amounts(mixed $input): void
     {
         self::assertNull(Amount::fromBankRefund($input));

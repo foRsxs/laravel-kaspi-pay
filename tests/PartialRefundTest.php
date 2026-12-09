@@ -15,6 +15,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 
 class PartialRefundTest extends TestCase
@@ -179,7 +180,7 @@ class PartialRefundTest extends TestCase
         $this->expectRefundError(RefundException::UNAVAILABLE, fn () => $payments->refund('payment', 10, 'new-request'));
     }
 
-    /** @dataProvider invalidAmounts */
+    #[DataProvider('invalidAmounts')]
     public function test_invalid_amount_is_rejected_before_reservation(string|int $amount): void
     {
         $this->operation();

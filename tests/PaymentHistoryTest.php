@@ -12,6 +12,7 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class PaymentHistoryTest extends TestCase
 {
@@ -69,7 +70,7 @@ class PaymentHistoryTest extends TestCase
         $this->assertSame(4, $payments->history('')->total());
     }
 
-    /** @dataProvider literalPrefixes */
+    #[DataProvider('literalPrefixes')]
     public function test_search_treats_like_metacharacters_and_sql_as_literals(string $prefix): void
     {
         $literal = $this->operation($prefix.'matching');
@@ -86,7 +87,7 @@ class PaymentHistoryTest extends TestCase
         return [['%'], ['_'], ['!'], ['!_%'], ["' OR 1=1 --"]];
     }
 
-    /** @dataProvider supportedStatuses */
+    #[DataProvider('supportedStatuses')]
     public function test_each_supported_state_can_be_filtered(string $status): void
     {
         $this->operation('match', ['status' => $status]);
